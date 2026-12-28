@@ -1,3 +1,6 @@
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -7,11 +10,22 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.database import engine
 from app.topups import router as topups_router
 from app.webhooks import router as webhooks_router
+from app.reconciliation import reconciliation_loop, router as reconciliation_router
 
 
-app = FastAPI(title="Сервис сверки платежей")
+@asynccontextmanager
+async def lifespan(app):
+    task = asyncio.create_task(reconciliation_loop())
+    yield
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
+app = FastAPI(title="Сервис сверки платежей", lifespan=lifespan)
 app.include_router(topups_router)
 app.include_router(webhooks_router)
+app.include_router(reconciliation_router)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 

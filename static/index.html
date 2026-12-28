@@ -27,6 +27,16 @@
     <button id="refresh" type="button" hidden>Обновить статус</button>
     <button id="new-payment" type="button" hidden>Новое пополнение</button>
     <p class="note">Тестовый режим. Баланс обновляется после получения подтверждения от Stripe.</p>
+    <section>
+      <h2>Сверка платежей</h2>
+      <p>Автоматическая сверка запускается при старте и затем периодически. Ручная сверка проверяет Stripe с указанной даты или за всё время.</p>
+      <label for="reconciliation-date">Дата начала (необязательно)</label>
+      <input id="reconciliation-date" type="date">
+      <button id="reconcile" type="button">Запустить сверку</button>
+      <button id="reload-runs" type="button">Обновить результаты</button>
+      <p id="reconciliation-message" role="status" aria-live="polite"></p>
+      <div id="reconciliation-runs"></div>
+    </section>
   </main>
 </body>
 </html>

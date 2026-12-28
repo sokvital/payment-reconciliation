@@ -51,26 +51,26 @@ def apply_successful_topup(connection, intent):
     topup_id = metadata.get("topup_id") if isinstance(metadata, dict) else None
     intent_id = intent.get("id")
     if not isinstance(topup_id, str) or not topup_id.isascii() or not topup_id.isdigit() or len(topup_id) > 18:
-        return "Не указан корректный идентификатор пополнения"
+        return "Не указан корректный идентификатор пополнения", False
     if not isinstance(intent_id, str) or not intent_id.startswith("pi_"):
-        return "Некорректный идентификатор PaymentIntent"
+        return "Некорректный идентификатор PaymentIntent", False
     topup = connection.execute(text("""
         SELECT id, wallet_id, amount, currency, stripe_payment_intent_id
         FROM topups WHERE id = :id FOR UPDATE
     """), {"id": int(topup_id)}).first()
     if topup is None:
-        return "Пополнение не найдено"
+        return "Пополнение не найдено", False
     if (intent.get("object") != "payment_intent" or intent.get("livemode") is not False
             or intent.get("status") != "succeeded" or intent.get("amount") != topup.amount
             or intent.get("amount_received") != topup.amount or intent.get("currency") != topup.currency):
-        return "Статус, сумма, валюта или режим платежа не совпадают"
+        return "Статус, сумма, валюта или режим платежа не совпадают", False
     if topup.stripe_payment_intent_id not in (None, intent_id):
-        return "PaymentIntent не соответствует пополнению"
+        return "PaymentIntent не соответствует пополнению", False
     other = connection.execute(text("""
         SELECT id FROM topups WHERE stripe_payment_intent_id = :intent AND id <> :id
     """), {"intent": intent_id, "id": topup.id}).first()
     if other:
-        return "PaymentIntent уже связан с другим пополнением"
+        return "PaymentIntent уже связан с другим пополнением", False
     if topup.stripe_payment_intent_id is None:
         connection.execute(text("""
             UPDATE topups SET stripe_payment_intent_id = :intent WHERE id = :id
@@ -85,7 +85,7 @@ def apply_successful_topup(connection, intent):
                            {"amount": topup.amount, "id": topup.wallet_id})
     connection.execute(text("UPDATE topups SET status = 'succeeded', updated_at = now() WHERE id = :id"),
                        {"id": topup.id})
-    return None
+    return None, entry is not None
 
 
 def process_event(event, db_engine=engine):
@@ -111,7 +111,7 @@ def process_event(event, db_engine=engine):
             if not isinstance(intent, dict):
                 error = "Событие не содержит PaymentIntent"
             else:
-                error = apply_successful_topup(connection, intent)
+                error, _ = apply_successful_topup(connection, intent)
             status = "error" if error else "processed"
         connection.execute(text("""
             UPDATE webhook_events SET status = :status, error = :error, processed_at = now()
