@@ -24,6 +24,7 @@ from tests import test_webhooks
 class OrderTests(unittest.TestCase):
     def setUp(self):
         test_webhooks.WebhookTests.setUpClass.__func__(self)
+        self.addCleanup(test_webhooks.WebhookTests.tearDownClass.__func__, self)
         with self.db.begin() as connection:
             user_id = connection.execute(text("""
                 INSERT INTO users (email, name) VALUES ('demo@example.com', 'Покупатель') RETURNING id
@@ -44,9 +45,6 @@ class OrderTests(unittest.TestCase):
                 INSERT INTO orders (wallet_id, currency, title, amount)
                 VALUES (:wallet, 'usd', :title, 8000) RETURNING id
             """), {"wallet": self.wallet_id, "title": f"Заказ {number}"}).scalar_one() for number in (1, 2)]
-
-    def tearDown(self):
-        test_webhooks.WebhookTests.tearDownClass.__func__(self)
 
     def state(self):
         with self.db.connect() as connection:
@@ -104,6 +102,11 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(balance, 2000)
         self.assertCountEqual(orders, ["paid", "pending"])
         self.assertEqual(debits, [-8000])
+        with self.db.connect() as connection:
+            total = connection.execute(text("""
+                SELECT COALESCE(sum(amount), 0) FROM ledger_entries WHERE wallet_id = :id
+            """), {"id": self.wallet_id}).scalar_one()
+        self.assertEqual(total, balance)
 
     def test_concurrent_retries_of_one_order_create_one_debit(self):
         barrier = Barrier(2)

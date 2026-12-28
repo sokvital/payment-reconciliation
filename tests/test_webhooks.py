@@ -109,7 +109,8 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(row, "[скрыто]")
 
     def test_wrong_amount_currency_or_mode_do_not_credit(self):
-        for field, value in [("amount_received", 999), ("currency", "eur"), ("livemode", True)]:
+        for field, value in [("amount", 999), ("amount_received", 999), ("currency", "eur"),
+                             ("livemode", True), ("status", "processing")]:
             event = self.event()
             event["data"]["object"][field] = value
             self.assertEqual(process_event(event, self.db), "error")

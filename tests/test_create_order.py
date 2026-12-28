@@ -36,9 +36,6 @@ class CreateOrderTests(unittest.TestCase):
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
 
-    def tearDown(self):
-        test_orders.OrderTests.tearDown(self)
-
     def test_concurrent_retries_create_one_order_without_changing_balance(self):
         request = OrderCreate(request_id=uuid4(), title='  Новый заказ  ', amount=1234)
         barrier = Barrier(2)

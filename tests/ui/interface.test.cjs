@@ -82,6 +82,15 @@ function setup(options = {}) {
   return { dom, window, state, tick: () => timer() };
 }
 
+test('парсер не падает на некорректной паре суррогатных символов', () => {
+  const invalid = String.fromCharCode(0xdc00, 0xdc00);
+  let dom;
+  try {
+    assert.doesNotThrow(() => { dom = new JSDOM(`<p>${invalid}</p>`); });
+    assert.ok(dom.window.document.querySelector('p'));
+  } finally { dom?.window.close(); }
+});
+
 test('при нехватке средств сумма показывается красным рядом с заказом', async t => {
   const { dom, window } = setup();
   t.after(() => dom.window.close());

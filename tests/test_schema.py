@@ -6,12 +6,14 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from app.database import engine
+from tests import test_webhooks
 
 
 class SchemaTests(unittest.TestCase):
     def setUp(self):
-        self.connection = engine.connect()
+        test_webhooks.WebhookTests.setUpClass.__func__(self)
+        self.addCleanup(test_webhooks.WebhookTests.tearDownClass.__func__, self)
+        self.connection = self.db.connect()
         self.transaction = self.connection.begin()
         user_id = self.connection.execute(text("""
             INSERT INTO users (email, name) VALUES (:email, 'Проверка') RETURNING id
