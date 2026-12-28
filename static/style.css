@@ -1,0 +1,9 @@
+body { font: 16px/1.5 system-ui, sans-serif; background: #f4f6fa; color: #18243b; margin: 0; }
+main { max-width: 560px; margin: 4rem auto; padding: 2rem; background: white; border-radius: 12px; }
+label { display: block; margin-bottom: .4rem; }
+input { box-sizing: border-box; width: 100%; padding: .7rem; border: 1px solid #a8b3c5; border-radius: 5px; }
+button { margin: 1rem .3rem 0 0; padding: .7rem 1rem; border: 0; border-radius: 5px; background: #2858bb; color: white; cursor: pointer; }
+button:disabled { opacity: .5; cursor: wait; }
+#payment-form { margin-top: 1.5rem; }
+.note { margin-top: 2rem; color: #526176; }
+@media (max-width: 600px) { main { margin: 1rem; padding: 1.25rem; } }

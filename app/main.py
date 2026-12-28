@@ -1,16 +1,21 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import engine
+from app.topups import router as topups_router
 
 
 app = FastAPI(title="Сервис сверки платежей")
+app.include_router(topups_router)
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
 @app.get("/")
 def index():
-    return {"message": "Сервис сверки платежей запущен"}
+    return FileResponse("static/index.html")
 
 
 @app.get("/health/live")

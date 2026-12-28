@@ -1,0 +1,6 @@
+services:
+  app:
+    environment:
+      STRIPE_CLI_CONFIG: /run/stripe/stripe-config.toml
+    volumes:
+      - ./.tools/stripe-config.toml:/run/stripe/stripe-config.toml:ro

@@ -9,6 +9,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-payments}
       POSTGRES_USER: ${POSTGRES_USER:-payments}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_password}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
     depends_on:
       db:
         condition: service_healthy
