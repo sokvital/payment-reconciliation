@@ -5,12 +5,13 @@ import importlib.util
 from pathlib import Path
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
-from app.reconciliation import BusyError, LOCK_ID, get_run, run_reconciliation
+from app.reconciliation import BusyError, LOCK_ID, get_run, recent_runs, run_reconciliation
 from app.webhooks import process_event
 from tests import test_webhooks
 
@@ -127,6 +128,17 @@ class ReconciliationTests(test_webhooks.WebhookTests):
                     run_reconciliation("manual", db=self.db, provider=FakeProvider([]))
             finally:
                 lock.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": LOCK_ID})
+
+    def test_history_cursor_does_not_skip_records_after_new_run(self):
+        with self.db.begin() as connection:
+            for _ in range(8):
+                connection.execute(text("INSERT INTO reconciliation_runs (trigger_type, status) VALUES ('manual', 'completed')"))
+        with patch('app.reconciliation.engine', self.db), patch('app.reconciliation.get_run', side_effect=lambda run_id: {'id': run_id}):
+            first = recent_runs(offset=0, limit=6, before_id=None)
+            with self.db.begin() as connection:
+                connection.execute(text("INSERT INTO reconciliation_runs (trigger_type, status) VALUES ('manual', 'completed')"))
+            older = recent_runs(offset=0, limit=6, before_id=first[4]['id'])
+        self.assertEqual(older[0]['id'], first[5]['id'])
 
 
 if __name__ == "__main__":

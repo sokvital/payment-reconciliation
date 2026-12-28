@@ -9,33 +9,53 @@ const reconciliationMessage = document.querySelector('#reconciliation-message');
 let stripe;
 let elements;
 let topupId;
+let lastTopupState;
+const PAGE_SIZE = 5;
 
 async function api(url, options) {
   const response = await fetch(url, options);
   const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Ошибка запроса');
+  if (!response.ok) {
+    const error = new Error(typeof data.detail === 'string' ? data.detail : 'Проверьте введённые данные');
+    error.status = response.status;
+    error.missingAmount = response.headers.get('X-Missing-Amount');
+    error.missingCurrency = response.headers.get('X-Missing-Currency');
+    throw error;
+  }
   return data;
 }
 
-function minorUnits(value) {
+function minorUnits(value, minimum = 50) {
   const match = value.trim().replace(',', '.').match(/^(\d{1,6})(?:\.(\d{1,2}))?$/);
   if (!match) throw new Error('Укажите сумму с точностью до двух знаков после запятой.');
   const amount = Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0'));
-  if (amount < 50 || amount > 99999999) throw new Error('Укажите сумму от $0.50 до $999999.99.');
+  if (amount < minimum || amount > 99999999) throw new Error(`Укажите сумму от $${minimum === 1 ? '0.01' : '0.50'} до $999999.99.`);
   return amount;
+}
+
+function formatMoney(value, currency = 'usd') {
+  const units = BigInt(value);
+  const sign = units < 0n ? '-' : '';
+  const absolute = units < 0n ? -units : units;
+  const symbol = currency === 'usd' ? '$' : `${currency.toUpperCase()} `;
+  return `${sign}${symbol}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}`;
 }
 
 async function showBalance() {
   try {
     const wallet = await api('/api/wallet');
-    document.querySelector('#balance').textContent = `$${Math.floor(wallet.balance / 100)}.${String(wallet.balance % 100).padStart(2, '0')}`;
-  } catch (error) { message.textContent = error.message; }
+    document.querySelector('#balance').textContent = formatMoney(wallet.balance_exact, wallet.currency);
+    return true;
+  } catch (error) { message.textContent = error.message; return false; }
 }
 
 async function showStatus() {
   if (!topupId) return;
   try {
     const topup = await api(`/api/topups/${topupId}`);
+    if (lastTopupState === 'succeeded' && topup.status !== 'succeeded') return;
+    refreshButton.hidden = !(['pending', 'processing'].includes(topup.status) &&
+      ['processing', 'requires_confirmation', 'requires_action', 'requires_capture', 'succeeded'].includes(topup.stripe_status));
     const labels = {succeeded: 'платёж подтверждён', processing: 'обрабатывается', requires_payment_method: 'ожидает данные карты', requires_action: 'требуется подтверждение', canceled: 'отменён'};
     statusText.textContent = `Stripe: ${labels[topup.stripe_status] || topup.stripe_status || 'ожидается создание'}. Статус пополнения в магазине: ${topup.status}.`;
     await showBalance();
@@ -44,6 +64,10 @@ async function showStatus() {
       newButton.hidden = false;
     }
     if (topup.status === 'succeeded') message.textContent = 'Пополнение зачислено на баланс.';
+    if (lastTopupState !== topup.status) {
+      lastTopupState = topup.status;
+      await refreshHistory();
+    }
   } catch (error) { message.textContent = error.message; }
 }
 
@@ -65,8 +89,8 @@ amountForm.addEventListener('submit', async (event) => {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request),
     });
     topupId = result.id;
-    refreshButton.hidden = false;
     if (result.stripe_status === 'succeeded') {
+      amountForm.hidden = true;
       message.textContent = 'Платёж подтверждён Stripe.';
       await showStatus();
       return;
@@ -102,66 +126,135 @@ newButton.addEventListener('click', () => {
   window.location.reload();
 });
 
-async function showRuns(offset = 0) {
-  try {
-    const runs = await api(`/api/reconciliation?offset=${offset}`);
-    const container = document.querySelector('#reconciliation-runs');
-    if (!offset) container.replaceChildren();
-    document.querySelector('#more-runs')?.remove();
-    const statusLabels = {completed: 'завершена', partial: 'есть ошибки или расхождения', failed: 'ошибка', running: 'выполняется'};
-    const outcomeLabels = {recovered: 'восстановлено', already_applied: 'уже зачислено', pending: 'ожидает оплаты', mismatch: 'расхождение', error: 'ошибка'};
-    for (const run of runs) {
-      const block = document.createElement('div');
-      const title = document.createElement('p');
-      title.textContent = `Сверка №${run.id} · ${new Date(run.started_at).toLocaleString('ru-RU')} · ${statusLabels[run.status] || run.status} · восстановлено: ${run.recovered}`;
-      block.append(title);
-      if (run.error) {
-        const error = document.createElement('p');
-        error.textContent = run.error;
-        block.append(error);
-      }
-      if (run.items.length) {
-        const list = document.createElement('ul');
-        const appendItems = (items) => {
-          for (const item of items) {
-            const li = document.createElement('li');
-            const amount = item.amount == null ? '' : ` · $${Math.floor(item.amount / 100)}.${String(item.amount % 100).padStart(2, '0')}`;
-            li.textContent = `Пополнение ${item.topup_id ?? 'не найдено'}${amount}: ${outcomeLabels[item.outcome] || item.outcome}${item.details ? ` (${item.details})` : ''}`;
-            list.append(li);
-          }
-        };
-        appendItems(run.items);
-        block.append(list);
-        if (run.total > run.items.length) {
-          const more = document.createElement('button');
-          let offset = run.items.length;
-          more.type = 'button';
-          more.textContent = 'Показать ещё';
-          more.addEventListener('click', async () => {
-            more.disabled = true;
-            try {
-              const items = await api(`/api/reconciliation/${run.id}/items?offset=${offset}`);
-              appendItems(items);
-              offset += items.length;
-              if (offset >= run.total || !items.length) more.remove();
-            } catch (error) { reconciliationMessage.textContent = error.message; }
-            finally { more.disabled = false; }
-          });
-          block.append(more);
-        }
-      }
-      container.append(block);
+const runNodes = new Map();
+const runExtraItems = new Map();
+let loadingRuns = false;
+let runsInitialized = false;
+let olderRunsFetched = false;
+let olderRunsHaveMore = false;
+let loadingOlderRuns = false;
+
+function reconciliationRun(run, previous) {
+  const statusLabels = {completed: 'завершена', partial: 'есть ошибки или расхождения', failed: 'ошибка', running: 'выполняется'};
+  const outcomeLabels = {recovered: 'восстановлено', already_applied: 'уже зачислено', pending: 'ожидает оплаты', mismatch: 'расхождение', error: 'ошибка'};
+  const triggerLabels = {manual: 'вручную', scheduled: 'автоматически', startup: 'при запуске'};
+  const block = document.createElement('details');
+  block.className = 'reconciliation-run';
+  block.dataset.runId = String(run.id);
+  block.dataset.snapshot = JSON.stringify(run);
+  block.open = previous?.open || false;
+  const title = document.createElement('summary');
+  title.textContent = `№${run.id} · ${new Date(run.started_at).toLocaleString('ru-RU')} · ${statusLabels[run.status] || run.status} · восстановлено: ${run.recovered}`;
+  block.append(title);
+  const content = document.createElement('div');
+  content.className = 'reconciliation-details';
+  const description = document.createElement('p');
+  description.textContent = `Запуск: ${triggerLabels[run.trigger_type] || run.trigger_type}. Операций в результате: ${run.total}.`;
+  content.append(description);
+  if (run.error) {
+    const error = document.createElement('p');
+    error.textContent = run.error;
+    content.append(error);
+  }
+  const list = document.createElement('ul');
+  const appendItems = (items) => {
+    for (const item of items) {
+      const li = document.createElement('li');
+      const amount = item.amount == null ? '' : ` · ${formatMoney(item.amount, item.currency)}`;
+      li.textContent = `Пополнение ${item.topup_id ?? 'не найдено'}${amount}: ${outcomeLabels[item.outcome] || item.outcome}${item.details ? ` (${item.details})` : ''}`;
+      list.append(li);
     }
-    if (runs.length === 10) {
-      const more = document.createElement('button');
-      more.id = 'more-runs';
-      more.type = 'button';
-      more.textContent = 'Показать предыдущие сверки';
-      more.addEventListener('click', () => showRuns(offset + runs.length));
-      container.append(more);
+  };
+  const initialItems = run.items.slice(0, PAGE_SIZE);
+  const known = new Set(initialItems.map(item => item.stripe_payment_intent_id));
+  const extras = (runExtraItems.get(run.id) || []).filter(item => !known.has(item.stripe_payment_intent_id));
+  appendItems([...initialItems, ...extras]);
+  if (initialItems.length || extras.length) content.append(list);
+  let offset = initialItems.length + extras.length;
+  if (run.total > offset) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn btn-outline-secondary btn-sm mb-3';
+    more.textContent = 'Показать ещё';
+    more.addEventListener('click', async () => {
+      more.disabled = true;
+      try {
+        const items = await api(`/api/reconciliation/${run.id}/items?offset=${offset}&limit=${PAGE_SIZE}`);
+        appendItems(items);
+        runExtraItems.set(run.id, [...extras, ...items]);
+        extras.push(...items);
+        offset += items.length;
+        if (offset >= run.total || !items.length) more.remove();
+      } catch (error) { reconciliationMessage.textContent = error.message; }
+      finally { more.disabled = false; }
+    });
+    content.append(more);
+  }
+  block.append(content);
+  return block;
+}
+
+async function showRuns() {
+  if (loadingRuns) return;
+  loadingRuns = true;
+  try {
+    const runs = await api(`/api/reconciliation?limit=${PAGE_SIZE + 1}`);
+    const latest = document.querySelector('#latest-runs');
+    const older = document.querySelector('#older-runs-list');
+    const olderDetails = document.querySelector('#older-runs');
+    let newlyRecovered = false;
+    for (const [index, run] of runs.slice(0, PAGE_SIZE).entries()) {
+      const previous = runNodes.get(run.id);
+      let block = previous;
+      if (previous?.dataset.snapshot !== JSON.stringify(run)) {
+        if (runsInitialized && run.recovered > 0 && (!previous || JSON.parse(previous.dataset.snapshot).recovered < run.recovered)) newlyRecovered = true;
+        block = reconciliationRun(run, previous);
+        if (previous) previous.replaceWith(block);
+        runNodes.set(run.id, block);
+      }
+      if (latest.children[index] !== block) latest.insertBefore(block, latest.children[index] || null);
+    }
+    while (latest.children.length > PAGE_SIZE) {
+      older.prepend(latest.lastElementChild);
+    }
+    if (!olderRunsFetched) olderRunsHaveMore = runs.length > PAGE_SIZE;
+    olderDetails.hidden = !older.children.length && !olderRunsHaveMore;
+    document.querySelector('#more-runs').hidden = !olderRunsHaveMore;
+    runsInitialized = true;
+    if (newlyRecovered) {
+      await Promise.all([showBalance(), showPage('topups', '#topups-history', topupElement),
+        showPage('ledger', '#ledger-history', ledgerElement)]);
     }
   } catch (error) { reconciliationMessage.textContent = error.message; }
+  finally { loadingRuns = false; }
 }
+
+async function loadOlderRuns() {
+  if (loadingOlderRuns || !olderRunsHaveMore || !runNodes.size) return;
+  loadingOlderRuns = true;
+  const button = document.querySelector('#more-runs');
+  button.disabled = true;
+  try {
+    const before = Array.from(runNodes.keys()).reduce((smallest, id) => Math.min(smallest, id));
+    const runs = await api(`/api/reconciliation?limit=${PAGE_SIZE + 1}&before_id=${before}`);
+    const older = document.querySelector('#older-runs-list');
+    for (const run of runs.slice(0, PAGE_SIZE)) {
+      if (runNodes.has(run.id)) continue;
+      const block = reconciliationRun(run);
+      older.append(block);
+      runNodes.set(run.id, block);
+    }
+    olderRunsFetched = true;
+    olderRunsHaveMore = runs.length > PAGE_SIZE;
+    button.hidden = !olderRunsHaveMore;
+  } catch (error) { reconciliationMessage.textContent = error.message; }
+  finally { loadingOlderRuns = false; button.disabled = false; }
+}
+
+document.querySelector('#older-runs').addEventListener('toggle', (event) => {
+  if (event.currentTarget.open && !olderRunsFetched) loadOlderRuns();
+});
+document.querySelector('#more-runs').addEventListener('click', loadOlderRuns);
 
 document.querySelector('#reconcile').addEventListener('click', async (event) => {
   const button = event.currentTarget;
@@ -176,11 +269,218 @@ document.querySelector('#reconcile').addEventListener('click', async (event) => 
     reconciliationMessage.textContent = run.status === 'completed' ? 'Сверка завершена.' : 'Сверка завершена с ошибками или расхождениями.';
     await showBalance();
     await showStatus();
+    await refreshHistory();
     await showRuns();
   } catch (error) { reconciliationMessage.textContent = error.message; }
   finally { button.disabled = false; }
 });
-document.querySelector('#reload-runs').addEventListener('click', async () => { await showRuns(); await showBalance(); });
+
+async function showPage(path, containerId, render) {
+  const container = document.querySelector(containerId);
+  const pagination = document.querySelector(`${containerId}-pagination`);
+  try {
+    const result = await api(`/api/${path}?limit=${PAGE_SIZE}`);
+    container.replaceChildren();
+    pagination.replaceChildren();
+    if (!result.items.length) {
+      const row = document.createElement('tr');
+      const cell = document.createElement('td');
+      cell.colSpan = path === 'ledger' ? 4 : 5;
+      cell.className = 'table-empty';
+      cell.textContent = 'Пока нет операций';
+      row.append(cell);
+      container.append(row);
+    }
+    for (const item of result.items) container.append(render(item));
+    if (result.next_before !== null) {
+      const details = document.createElement('details');
+      details.className = 'history-details';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Предыдущие записи';
+      details.append(summary);
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'btn btn-outline-secondary btn-sm mt-3';
+      more.textContent = 'Показать ещё';
+      more.hidden = true;
+      let cursor = result.next_before;
+      let loading = false;
+      const loadOlder = async () => {
+        if (loading || cursor === null) return;
+        loading = true;
+        more.disabled = true;
+        try {
+          const older = await api(`/api/${path}?limit=${PAGE_SIZE}&before_id=${cursor}`);
+          for (const item of older.items) {
+            const row = render(item);
+            row.classList.add('older-history-row');
+            row.hidden = !details.open;
+            container.append(row);
+          }
+          cursor = older.next_before;
+          more.hidden = cursor === null;
+        } catch (error) {
+          document.querySelector(path === 'orders' ? '#order-message' : '#history-message').textContent = error.message;
+          more.hidden = false;
+        } finally { loading = false; more.disabled = false; }
+      };
+      details.addEventListener('toggle', () => {
+        container.querySelectorAll('.older-history-row').forEach(row => { row.hidden = !details.open; });
+        if (details.open && !container.querySelector('.older-history-row')) loadOlder();
+      });
+      more.addEventListener('click', loadOlder);
+      details.append(more);
+      pagination.append(details);
+    }
+    return true;
+  } catch (error) {
+    document.querySelector(path === 'orders' ? '#order-message' : '#history-message').textContent = error.message;
+    return false;
+  }
+}
+
+function cell(value, className = '') {
+  const td = document.createElement('td');
+  td.className = className;
+  td.textContent = value;
+  return td;
+}
+
+function statusCell(value, label) {
+  const td = document.createElement('td');
+  const badge = document.createElement('span');
+  badge.className = `status-pill ${value === 'paid' || value === 'succeeded' ? 'status-paid' : value === 'pending' || value === 'processing' ? 'status-pending' : 'status-neutral'}`;
+  badge.textContent = label;
+  td.append(badge);
+  return td;
+}
+
+function orderElement(order) {
+  const block = document.createElement('tr');
+  const labels = {pending: 'ожидает оплаты', paid: 'оплачен', cancelled: 'отменён'};
+  block.append(cell(`№${order.id} · ${order.title}`, 'primary-cell'),
+    cell(new Date(order.created_at).toLocaleString('ru-RU')),
+    cell(formatMoney(order.amount, order.currency), 'primary-cell'),
+    statusCell(order.status, labels[order.status] || order.status));
+  const action = document.createElement('td');
+  action.className = 'text-end';
+  if (order.status === 'pending') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-outline-primary btn-sm';
+    button.textContent = 'Оплатить с баланса';
+    const errorMessage = document.createElement('span');
+    errorMessage.className = 'order-error';
+    errorMessage.setAttribute('role', 'status');
+    errorMessage.setAttribute('aria-live', 'polite');
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      errorMessage.textContent = '';
+      const result = document.querySelector('#order-message');
+      try {
+        const response = await api(`/api/orders/${order.id}/pay`, {method: 'POST'});
+        result.textContent = response.already_paid ? 'Заказ уже был оплачен.' : 'Заказ оплачен.';
+        await showBalance();
+        await refreshHistory();
+      } catch (error) {
+        result.textContent = '';
+        errorMessage.textContent = error.missingAmount
+          ? `Недостаточно средств. Не хватает ${formatMoney(error.missingAmount, error.missingCurrency || order.currency)}.`
+          : error.message;
+        await showBalance();
+      } finally { button.disabled = false; }
+    });
+    action.append(button, errorMessage);
+  }
+  block.append(action);
+  return block;
+}
+
+function topupElement(topup) {
+  const block = document.createElement('tr');
+  const labels = {pending: 'ожидает зачисления', processing: 'обрабатывается', succeeded: 'зачислено', cancelled: 'отменено'};
+  block.append(cell(`Пополнение №${topup.id}`, 'primary-cell'),
+    cell(new Date(topup.created_at).toLocaleString('ru-RU')),
+    statusCell(topup.status, labels[topup.status] || topup.status),
+    cell(topup.recovered ? 'Восстановлено сверкой' : 'Stripe', 'source-label'),
+    cell(formatMoney(topup.amount, topup.currency), 'primary-cell text-end'));
+  return block;
+}
+
+function ledgerElement(entry) {
+  const block = document.createElement('tr');
+  const operation = entry.topup_id ? `Пополнение №${entry.topup_id}` : `Оплата заказа №${entry.order_id} (${entry.order_title})`;
+  const sign = BigInt(entry.amount) > 0n ? '+' : '';
+  block.append(cell(operation, 'primary-cell'), cell(new Date(entry.created_at).toLocaleString('ru-RU')),
+    cell(entry.recovered ? 'Восстановлено сверкой' : entry.topup_id ? 'Stripe' : 'Баланс', 'source-label'),
+    cell(`${sign}${formatMoney(entry.amount, entry.currency)}`, `text-end ${sign ? 'amount-positive' : 'amount-negative'}`));
+  return block;
+}
+
+async function refreshHistory() {
+  const results = await Promise.all([
+    showPage('orders', '#orders', orderElement),
+    showPage('topups', '#topups-history', topupElement),
+    showPage('ledger', '#ledger-history', ledgerElement),
+  ]);
+  return results.every(Boolean);
+}
+document.querySelector('#refresh-history').addEventListener('click', async (event) => {
+  const feedback = document.querySelector('#history-message');
+  const button = event.currentTarget;
+  button.disabled = true;
+  feedback.textContent = 'Обновляем данные…';
+  try {
+    const [balanceUpdated, historyUpdated] = await Promise.all([showBalance(), refreshHistory()]);
+    feedback.textContent = balanceUpdated && historyUpdated ? 'Данные обновлены.' : 'Не удалось обновить все данные. Повторите попытку.';
+  } finally { button.disabled = false; }
+});
+
+const orderForm = document.querySelector('#order-create-form');
+const orderTitle = document.querySelector('#order-title');
+const orderAmount = document.querySelector('#order-amount');
+const orderMessage = document.querySelector('#order-message');
+const pendingOrder = JSON.parse(sessionStorage.getItem('order-request') || 'null');
+if (pendingOrder) {
+  orderTitle.value = pendingOrder.title;
+  orderAmount.value = `${Math.floor(pendingOrder.amount / 100)}.${String(pendingOrder.amount % 100).padStart(2, '0')}`;
+  orderTitle.readOnly = true;
+  orderAmount.readOnly = true;
+  orderMessage.textContent = 'Повторите отправку предыдущего заказа.';
+}
+orderForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = document.querySelector('#create-order');
+  try {
+    const title = orderTitle.value.trim();
+    if (!title || title.length > 120) throw new Error('Укажите название заказа длиной до 120 символов.');
+    const amount = minorUnits(orderAmount.value, 1);
+    let request = JSON.parse(sessionStorage.getItem('order-request') || 'null');
+    if (request && (request.title !== title || request.amount !== amount)) throw new Error('Повторите предыдущий запрос с прежними данными.');
+    if (!request) {
+      request = {request_id: crypto.randomUUID(), title, amount};
+      sessionStorage.setItem('order-request', JSON.stringify(request));
+    }
+    button.disabled = true;
+    orderTitle.readOnly = true;
+    orderAmount.readOnly = true;
+    orderMessage.textContent = 'Создаём заказ…';
+    const order = await api('/api/orders', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)});
+    sessionStorage.removeItem('order-request');
+    orderTitle.readOnly = false;
+    orderAmount.readOnly = false;
+    orderForm.reset();
+    orderMessage.textContent = `Заказ №${order.id} создан.`;
+    await refreshHistory();
+  } catch (error) {
+    orderMessage.textContent = error.message;
+    if (error.status >= 400 && error.status < 500) {
+      sessionStorage.removeItem('order-request');
+      orderTitle.readOnly = false;
+      orderAmount.readOnly = false;
+    }
+  } finally { button.disabled = false; }
+});
 
 const pending = JSON.parse(sessionStorage.getItem('topup-request') || 'null');
 if (pending) {
@@ -190,4 +490,5 @@ if (pending) {
 }
 showBalance();
 showRuns();
-setInterval(() => { if (topupId) showStatus(); }, 5000);
+refreshHistory();
+setInterval(() => { if (topupId) showStatus(); showRuns(); }, 5000);

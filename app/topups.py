@@ -49,7 +49,7 @@ def wallet():
         """)).first()
     if row is None:
         raise HTTPException(404, "Сначала создайте тестовые данные")
-    return {"balance": row.balance, "currency": row.currency}
+    return {"balance": row.balance, "balance_exact": str(row.balance), "currency": row.currency}
 
 
 @router.post("/topups")

@@ -6,6 +6,7 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+tests/ui/node_modules/
 
 .venv/
 __pycache__/

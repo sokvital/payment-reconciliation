@@ -213,10 +213,13 @@ def manual_reconciliation(request: ReconciliationRequest):
 
 
 @router.get("")
-def recent_runs(offset: int = Query(default=0, ge=0)):
+def recent_runs(offset: int = Query(default=0, ge=0), limit: int = Query(default=10, ge=1, le=100),
+                before_id: int | None = Query(default=None, ge=1)):
     with engine.connect() as connection:
-        ids = connection.execute(text("SELECT id FROM reconciliation_runs ORDER BY id DESC LIMIT 10 OFFSET :offset"),
-                                 {"offset": offset}).scalars().all()
+        ids = connection.execute(text("""
+            SELECT id FROM reconciliation_runs WHERE CAST(:before AS BIGINT) IS NULL OR id < :before
+            ORDER BY id DESC LIMIT :limit OFFSET :offset
+        """), {"offset": offset, "limit": limit, "before": before_id}).scalars().all()
     return [get_run(run_id) for run_id in ids]
 
 

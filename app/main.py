@@ -11,6 +11,7 @@ from app.database import engine
 from app.topups import router as topups_router
 from app.webhooks import router as webhooks_router
 from app.reconciliation import reconciliation_loop, router as reconciliation_router
+from app.orders import router as orders_router
 
 
 @asynccontextmanager
@@ -26,6 +27,7 @@ app = FastAPI(title="Сервис сверки платежей", lifespan=lifes
 app.include_router(topups_router)
 app.include_router(webhooks_router)
 app.include_router(reconciliation_router)
+app.include_router(orders_router)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
