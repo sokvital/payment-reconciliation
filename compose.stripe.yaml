@@ -2,5 +2,6 @@ services:
   app:
     environment:
       STRIPE_CLI_CONFIG: /run/stripe/stripe-config.toml
+      STRIPE_WEBHOOK_SECRET_FILE: /run/stripe/stripe-webhook-secret
     volumes:
-      - ./.tools/stripe-config.toml:/run/stripe/stripe-config.toml:ro
+      - ./.tools:/run/stripe:ro

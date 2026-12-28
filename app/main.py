@@ -6,10 +6,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import engine
 from app.topups import router as topups_router
+from app.webhooks import router as webhooks_router
 
 
 app = FastAPI(title="Сервис сверки платежей")
 app.include_router(topups_router)
+app.include_router(webhooks_router)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 

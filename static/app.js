@@ -37,10 +37,12 @@ async function showStatus() {
     const topup = await api(`/api/topups/${topupId}`);
     const labels = {succeeded: 'платёж подтверждён', processing: 'обрабатывается', requires_payment_method: 'ожидает данные карты', requires_action: 'требуется подтверждение', canceled: 'отменён'};
     statusText.textContent = `Stripe: ${labels[topup.stripe_status] || topup.stripe_status || 'ожидается создание'}. Статус пополнения в магазине: ${topup.status}.`;
+    await showBalance();
     if (topup.stripe_status === 'succeeded') {
       paymentForm.hidden = true;
       newButton.hidden = false;
     }
+    if (topup.status === 'succeeded') message.textContent = 'Пополнение зачислено на баланс.';
   } catch (error) { message.textContent = error.message; }
 }
 
@@ -106,3 +108,4 @@ if (pending) {
   message.textContent = 'Нажмите «Перейти к оплате», чтобы продолжить предыдущий запрос.';
 }
 showBalance();
+setInterval(() => { if (topupId) showStatus(); }, 5000);
