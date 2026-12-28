@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: payment_load_test
+      POSTGRES_USER: load_test
+      POSTGRES_PASSWORD: load_test_local
+    volumes:
+      - load_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U load_test -d payment_load_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: ../..
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: payment_load_test
+      POSTGRES_USER: load_test
+      POSTGRES_PASSWORD: load_test_local
+      STRIPE_SECRET_KEY: ""
+      STRIPE_PUBLISHABLE_KEY: ""
+      STRIPE_WEBHOOK_SECRET: whsec_local_load_test_only
+      RECONCILIATION_INTERVAL_SECONDS: "86400"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  load_data:
