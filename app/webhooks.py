@@ -55,7 +55,7 @@ def apply_successful_topup(connection, intent):
     if not isinstance(intent_id, str) or not intent_id.startswith("pi_"):
         return "Некорректный идентификатор PaymentIntent", False
     topup = connection.execute(text("""
-        SELECT id, wallet_id, amount, currency, stripe_payment_intent_id
+        SELECT id, wallet_id, amount, currency, stripe_payment_intent_id, request_id
         FROM topups WHERE id = :id FOR UPDATE
     """), {"id": int(topup_id)}).first()
     if topup is None:
@@ -66,6 +66,11 @@ def apply_successful_topup(connection, intent):
         return "Статус, сумма, валюта или режим платежа не совпадают", False
     if topup.stripe_payment_intent_id not in (None, intent_id):
         return "PaymentIntent не соответствует пополнению", False
+    request_reference = metadata.get("topup_request_id")
+    if (request_reference is not None and request_reference != str(topup.request_id)):
+        return "Идентификатор запроса не соответствует пополнению", False
+    if topup.stripe_payment_intent_id is None and (topup.request_id is None or request_reference != str(topup.request_id)):
+        return "Нельзя надёжно связать PaymentIntent с пополнением", False
     other = connection.execute(text("""
         SELECT id FROM topups WHERE stripe_payment_intent_id = :intent AND id <> :id
     """), {"intent": intent_id, "id": topup.id}).first()

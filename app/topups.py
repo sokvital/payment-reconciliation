@@ -36,7 +36,9 @@ def retrieve_intent(intent_id, secret):
 
 def validate_intent(intent, topup):
     if (intent.livemode or intent.amount != topup.amount or intent.currency != topup.currency
-            or intent.metadata.get("topup_id") != str(topup.id)):
+            or intent.metadata.get("topup_id") != str(topup.id)
+            or (intent.metadata.get("topup_request_id") is not None
+                and intent.metadata.get("topup_request_id") != str(topup.request_id))):
         raise HTTPException(409, "Данные платежа Stripe не совпадают с пополнением")
 
 
@@ -69,7 +71,7 @@ def create_topup(request: TopupRequest, response: Response):
             ON CONFLICT (request_id) DO NOTHING
         """), {"wallet_id": wallet_id, "amount": request.amount, "request_id": request.request_id})
         topup = connection.execute(text("""
-            SELECT id, wallet_id, amount, currency, stripe_payment_intent_id, created_at
+            SELECT id, wallet_id, amount, currency, stripe_payment_intent_id, created_at, request_id
             FROM topups WHERE request_id = :request_id
         """), {"request_id": request.request_id}).one()
         if topup.wallet_id != wallet_id or topup.amount != request.amount:
@@ -84,7 +86,7 @@ def create_topup(request: TopupRequest, response: Response):
             intent = stripe.PaymentIntent.create(
                 amount=topup.amount, currency=topup.currency,
                 payment_method_types=["card"],
-                metadata={"topup_id": str(topup.id)},
+                metadata={"topup_id": str(topup.id), "topup_request_id": str(topup.request_id)},
                 api_key=secret, idempotency_key=f"topup-{request.request_id}",
             )
         except stripe.StripeError:
@@ -110,7 +112,7 @@ def get_topup(topup_id: int, response: Response):
     secret, _ = settings()
     with engine.connect() as connection:
         topup = connection.execute(text("""
-            SELECT t.id, t.amount, t.currency, t.status, t.stripe_payment_intent_id
+            SELECT t.id, t.amount, t.currency, t.status, t.stripe_payment_intent_id, t.request_id
             FROM topups t JOIN wallets w ON w.id = t.wallet_id JOIN users u ON u.id = w.user_id
             WHERE t.id = :id AND u.email = 'demo@example.com'
         """), {"id": topup_id}).first()

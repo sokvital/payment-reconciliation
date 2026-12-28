@@ -107,6 +107,23 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(provider.starts[-1].year, 2019)
         self.assertEqual(self.amounts(), (1000, 1))
 
+    def test_same_numeric_id_from_another_database_is_not_credited(self):
+        event = self.event()
+        intent = event["data"]["object"]
+        intent["metadata"]["topup_request_id"] = str(uuid4())
+        with self.db.begin() as connection:
+            connection.execute(text("UPDATE topups SET stripe_payment_intent_id = NULL WHERE id = :id"),
+                               {"id": self.topup_id})
+        provider = FakeProvider([intent])
+        run_id = run_reconciliation("manual", db=self.db, provider=provider)
+        run = get_run(run_id, self.db)
+        self.assertEqual((run["status"], run["items"][0]["outcome"]), ("partial", "mismatch"))
+        self.assertEqual(self.amounts(), (0, 0))
+        correct = self.event()["data"]["object"]
+        run_id = run_reconciliation("manual", db=self.db, provider=FakeProvider([correct]))
+        self.assertEqual(get_run(run_id, self.db)["recovered"], 1)
+        self.assertEqual(self.amounts(), (1000, 1))
+
     def test_old_known_intent_is_checked_even_outside_manual_date_range(self):
         event = self.event()
         intent = event["data"]["object"]

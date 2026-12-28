@@ -32,13 +32,15 @@ class OrderTests(unittest.TestCase):
             self.wallet_id = connection.execute(text("""
                 INSERT INTO wallets (user_id, currency) VALUES (:user, 'usd') RETURNING id
             """), {"user": user_id}).scalar_one()
+            topup_request_id = uuid4()
             self.topup_id = connection.execute(text("""
-                INSERT INTO topups (wallet_id, currency, amount) VALUES (:wallet, 'usd', 10000) RETURNING id
-            """), {"wallet": self.wallet_id}).scalar_one()
+                INSERT INTO topups (wallet_id, currency, amount, request_id)
+                VALUES (:wallet, 'usd', 10000, :request) RETURNING id
+            """), {"wallet": self.wallet_id, "request": topup_request_id}).scalar_one()
             error, credited = apply_successful_topup(connection, {
                 "id": "pi_" + uuid4().hex, "object": "payment_intent", "livemode": False,
                 "amount": 10000, "amount_received": 10000, "currency": "usd", "status": "succeeded",
-                "metadata": {"topup_id": str(self.topup_id)},
+                "metadata": {"topup_id": str(self.topup_id), "topup_request_id": str(topup_request_id)},
             })
             assert error is None and credited
             self.order_ids = [connection.execute(text("""

@@ -1,15 +1,11 @@
 """Проверки повторов создания пополнения на PostgreSQL."""
 
 import unittest
-import importlib.util
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 import stripe
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from fastapi import HTTPException, Response
 from sqlalchemy import text
 
@@ -21,13 +17,7 @@ class TopupTests(unittest.TestCase):
     def setUp(self):
         test_webhooks.WebhookTests.setUpClass.__func__(self)
         self.addCleanup(test_webhooks.WebhookTests.tearDownClass.__func__, self)
-        path = Path("alembic/versions/20261228_02_topup_request_id.py")
-        spec = importlib.util.spec_from_file_location("topup_migration", path)
-        migration = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(migration)
         with self.db.begin() as connection:
-            with Operations.context(MigrationContext.configure(connection)):
-                migration.upgrade()
             user_id = connection.execute(text("""
                 INSERT INTO users (email, name) VALUES ('demo@example.com', 'Покупатель') RETURNING id
             """)).scalar_one()

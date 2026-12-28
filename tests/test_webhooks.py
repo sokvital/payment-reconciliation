@@ -30,13 +30,14 @@ class WebhookTests(unittest.TestCase):
             connection.execute(text(f'CREATE SCHEMA "{cls.schema}"'))
         cls.db = create_engine(database_url, connect_args={"options": f"-csearch_path={cls.schema}"})
         try:
-            path = Path("alembic/versions/20261228_01_initial_schema.py")
-            spec = importlib.util.spec_from_file_location("initial_schema", path)
-            migration = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(migration)
             with cls.db.begin() as connection:
                 with Operations.context(MigrationContext.configure(connection)):
-                    migration.upgrade()
+                    for name in ("20261228_01_initial_schema.py", "20261228_02_topup_request_id.py"):
+                        path = Path("alembic/versions") / name
+                        spec = importlib.util.spec_from_file_location(name.removesuffix('.py'), path)
+                        migration = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(migration)
+                        migration.upgrade()
         except Exception:
             cls.db.dispose()
             with engine.begin() as connection:
@@ -51,6 +52,7 @@ class WebhookTests(unittest.TestCase):
 
     def setUp(self):
         self.intent_id = "pi_" + uuid4().hex
+        self.request_id = uuid4()
         with self.db.begin() as connection:
             user_id = connection.execute(text("""
                 INSERT INTO users (email, name) VALUES (:email, 'Покупатель') RETURNING id
@@ -59,15 +61,16 @@ class WebhookTests(unittest.TestCase):
                 INSERT INTO wallets (user_id, currency) VALUES (:id, 'usd') RETURNING id
             """), {"id": user_id}).scalar_one()
             self.topup_id = connection.execute(text("""
-                INSERT INTO topups (wallet_id, currency, amount, stripe_payment_intent_id)
-                VALUES (:wallet, 'usd', 1000, :intent) RETURNING id
-            """), {"wallet": self.wallet_id, "intent": self.intent_id}).scalar_one()
+                INSERT INTO topups (wallet_id, currency, amount, stripe_payment_intent_id, request_id)
+                VALUES (:wallet, 'usd', 1000, :intent, :request) RETURNING id
+            """), {"wallet": self.wallet_id, "intent": self.intent_id, "request": self.request_id}).scalar_one()
 
     def event(self):
         return {"id": "evt_" + uuid4().hex, "type": "payment_intent.succeeded", "livemode": False,
                 "data": {"object": {"id": self.intent_id, "object": "payment_intent", "livemode": False,
                                     "status": "succeeded", "amount": 1000, "amount_received": 1000,
-                                    "currency": "usd", "metadata": {"topup_id": str(self.topup_id)},
+                                    "currency": "usd", "metadata": {"topup_id": str(self.topup_id),
+                                                                       "topup_request_id": str(self.request_id)},
                                     "client_secret": "не сохранять"}}}
 
     def amounts(self):
@@ -115,6 +118,26 @@ class WebhookTests(unittest.TestCase):
             event["data"]["object"][field] = value
             self.assertEqual(process_event(event, self.db), "error")
         self.assertEqual(self.amounts(), (0, 0))
+
+    def test_unlinked_intent_requires_matching_request_id(self):
+        with self.db.begin() as connection:
+            connection.execute(text("UPDATE topups SET stripe_payment_intent_id = NULL WHERE id = :id"),
+                               {"id": self.topup_id})
+        event = self.event()
+        event["data"]["object"]["metadata"]["topup_request_id"] = str(uuid4())
+        self.assertEqual(process_event(event, self.db), "error")
+        legacy = self.event()
+        del legacy["data"]["object"]["metadata"]["topup_request_id"]
+        self.assertEqual(process_event(legacy, self.db), "error")
+        self.assertEqual(self.amounts(), (0, 0))
+        self.assertEqual(process_event(self.event(), self.db), "processed")
+        self.assertEqual(self.amounts(), (1000, 1))
+
+    def test_legacy_event_with_known_intent_remains_supported(self):
+        event = self.event()
+        del event["data"]["object"]["metadata"]["topup_request_id"]
+        self.assertEqual(process_event(event, self.db), "processed")
+        self.assertEqual(self.amounts(), (1000, 1))
 
     def test_processing_failure_rolls_back_event_and_allows_retry(self):
         event = self.event()
