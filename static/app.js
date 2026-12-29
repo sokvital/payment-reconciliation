@@ -6,10 +6,13 @@ const statusText = document.querySelector('#payment-status');
 const refreshButton = document.querySelector('#refresh');
 const newButton = document.querySelector('#new-payment');
 const reconciliationMessage = document.querySelector('#reconciliation-message');
+const paymentAmount = document.querySelector('#payment-amount');
 let stripe;
 let elements;
+let paymentElement;
 let topupId;
 let lastTopupState;
+let restoringTopup = false;
 const PAGE_SIZE = 5;
 
 async function api(url, options) {
@@ -41,34 +44,60 @@ function formatMoney(value, currency = 'usd') {
   return `${sign}${symbol}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}`;
 }
 
+function paymentMessage(text, success = false) {
+  message.textContent = text;
+  message.classList.toggle('feedback-success', success);
+}
+
 async function showBalance() {
   try {
     const wallet = await api('/api/wallet');
     document.querySelector('#balance').textContent = formatMoney(wallet.balance_exact, wallet.currency);
     return true;
-  } catch (error) { message.textContent = error.message; return false; }
+  } catch (error) { paymentMessage(error.message); return false; }
 }
 
 async function showStatus() {
   if (!topupId) return;
+  const requestedId = topupId;
   try {
-    const topup = await api(`/api/topups/${topupId}`);
+    const topup = await api(`/api/topups/${requestedId}`);
+    if (topupId !== requestedId) return;
     if (lastTopupState === 'succeeded' && topup.status !== 'succeeded') return;
+    const stateChanged = lastTopupState !== topup.status;
+    lastTopupState = topup.status;
     refreshButton.hidden = !(['pending', 'processing'].includes(topup.status) &&
       ['processing', 'requires_confirmation', 'requires_action', 'requires_capture', 'succeeded'].includes(topup.stripe_status));
     const labels = {succeeded: 'платёж подтверждён', processing: 'обрабатывается', requires_payment_method: 'ожидает данные карты', requires_action: 'требуется подтверждение', canceled: 'отменён'};
     statusText.textContent = `Stripe: ${labels[topup.stripe_status] || topup.stripe_status || 'ожидается создание'}. Статус пополнения в магазине: ${topup.status}.`;
-    await showBalance();
-    if (topup.stripe_status === 'succeeded') {
+    const balanceUpdated = await showBalance();
+    if (topupId !== requestedId) return;
+    if (topup.status === 'cancelled' || topup.stripe_status === 'canceled') {
+      amountForm.hidden = true;
+      paymentForm.hidden = true;
+      refreshButton.hidden = true;
+      newButton.hidden = false;
+      if (balanceUpdated) paymentMessage('Платёж отменён. Можно начать новое пополнение.');
+    } else if (topup.stripe_status === 'succeeded' || topup.status === 'succeeded') {
+      amountForm.hidden = true;
       paymentForm.hidden = true;
       newButton.hidden = false;
+    } else if (!elements) {
+      amountForm.hidden = false;
+      if (balanceUpdated) paymentMessage('Нажмите «Перейти к оплате», чтобы продолжить предыдущий запрос.');
     }
-    if (topup.status === 'succeeded') message.textContent = 'Пополнение зачислено на баланс.';
-    if (lastTopupState !== topup.status) {
-      lastTopupState = topup.status;
-      await refreshHistory();
+    if (topup.status === 'succeeded' && balanceUpdated) {
+      paymentMessage(`Пополнение ${formatMoney(topup.amount, topup.currency)} зачислено на баланс.`, true);
+    } else if (topup.stripe_status === 'succeeded' && balanceUpdated) {
+      paymentMessage('Платёж подтверждён Stripe. Ожидается зачисление на баланс.');
     }
-  } catch (error) { message.textContent = error.message; }
+    if (stateChanged) await refreshHistory();
+  } catch (error) {
+    if (topupId === requestedId) {
+      paymentMessage(error.message);
+      refreshButton.hidden = false;
+    }
+  }
 }
 
 amountForm.addEventListener('submit', async (event) => {
@@ -84,26 +113,30 @@ amountForm.addEventListener('submit', async (event) => {
     }
     button.disabled = true;
     amountInput.readOnly = true;
-    message.textContent = 'Подготавливаем платёж…';
+    paymentMessage('Подготавливаем платёж…');
     const result = await api('/api/topups', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request),
     });
     topupId = result.id;
+    sessionStorage.setItem('topup-id', String(topupId));
     if (result.stripe_status === 'succeeded') {
       amountForm.hidden = true;
-      message.textContent = 'Платёж подтверждён Stripe.';
+      paymentMessage('Платёж подтверждён Stripe.');
       await showStatus();
       return;
     }
     if (!window.Stripe) throw new Error('Не удалось загрузить форму Stripe. Проверьте доступ к js.stripe.com.');
     stripe = Stripe(result.publishable_key);
     elements = stripe.elements({clientSecret: result.client_secret});
-    elements.create('payment').mount('#payment-element');
+    paymentElement = elements.create('payment');
+    paymentElement.mount('#payment-element');
+    paymentAmount.textContent = `Сумма пополнения: ${formatMoney(amount)}.`;
+    document.querySelector('#pay').textContent = `Оплатить ${formatMoney(amount)} тестовой картой`;
     paymentForm.hidden = false;
     amountForm.hidden = true;
-    message.textContent = '';
+    paymentMessage('');
     await showStatus();
-  } catch (error) { message.textContent = error.message; }
+  } catch (error) { paymentMessage(error.message); }
   finally { button.disabled = false; }
 });
 
@@ -111,19 +144,58 @@ paymentForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = document.querySelector('#pay');
   button.disabled = true;
-  message.textContent = 'Проверяем платёж…';
+  paymentMessage('Проверяем платёж…');
   try {
     const result = await stripe.confirmPayment({elements, confirmParams: {return_url: window.location.origin + '/'}, redirect: 'if_required'});
-    message.textContent = result.error ? result.error.message : 'Результат подтверждения получен от Stripe.';
+    paymentMessage(result.error ? result.error.message : 'Результат подтверждения получен от Stripe.');
     await showStatus();
-  } catch (_) { message.textContent = 'Не удалось проверить платёж. Обновите статус.'; }
+  } catch (_) { paymentMessage('Не удалось проверить платёж. Обновите статус.'); }
   finally { button.disabled = false; }
 });
 
-refreshButton.addEventListener('click', showStatus);
+async function restoreTopup(request) {
+  if (restoringTopup) return;
+  restoringTopup = true;
+  try {
+    const result = await api('/api/topups', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request),
+    });
+    const current = JSON.parse(sessionStorage.getItem('topup-request') || 'null');
+    if (!current || current.request_id !== request.request_id) return;
+    topupId = result.id;
+    sessionStorage.setItem('topup-id', String(topupId));
+    await showStatus();
+  } catch (error) {
+    const current = JSON.parse(sessionStorage.getItem('topup-request') || 'null');
+    if (current && current.request_id === request.request_id) {
+      paymentMessage(error.message);
+      refreshButton.hidden = false;
+    }
+  } finally { restoringTopup = false; }
+}
+
+refreshButton.addEventListener('click', () => {
+  const request = JSON.parse(sessionStorage.getItem('topup-request') || 'null');
+  if (topupId) showStatus();
+  else if (request) restoreTopup(request);
+});
 newButton.addEventListener('click', () => {
   sessionStorage.removeItem('topup-request');
-  window.location.reload();
+  sessionStorage.removeItem('topup-id');
+  topupId = undefined;
+  lastTopupState = undefined;
+  paymentElement?.destroy();
+  paymentElement = undefined;
+  elements = undefined;
+  stripe = undefined;
+  paymentForm.hidden = true;
+  amountForm.reset();
+  amountInput.readOnly = false;
+  amountForm.hidden = false;
+  refreshButton.hidden = true;
+  newButton.hidden = true;
+  statusText.textContent = '';
+  paymentMessage('');
 });
 
 const runNodes = new Map();
@@ -486,7 +558,11 @@ const pending = JSON.parse(sessionStorage.getItem('topup-request') || 'null');
 if (pending) {
   amountInput.value = `${Math.floor(pending.amount / 100)}.${String(pending.amount % 100).padStart(2, '0')}`;
   amountInput.readOnly = true;
-  message.textContent = 'Нажмите «Перейти к оплате», чтобы продолжить предыдущий запрос.';
+  topupId = sessionStorage.getItem('topup-id') || undefined;
+  amountForm.hidden = true;
+  paymentMessage('Проверяем статус пополнения…');
+  if (topupId) showStatus();
+  else restoreTopup(pending);
 }
 showBalance();
 showRuns();

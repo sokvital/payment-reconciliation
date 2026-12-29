@@ -1,5 +1,6 @@
 .git
 .tools
+AI History/
 .env
 .env.*
 !.env.example

@@ -20,6 +20,8 @@ async function waitFor(check) {
 function setup(options = {}) {
   const dom = new JSDOM(html, { url: 'http://localhost:8000/', runScripts: 'outside-only' });
   const { window } = dom;
+  if (options.savedRequest) window.sessionStorage.setItem('topup-request', JSON.stringify(options.savedRequest));
+  if (options.savedTopupId) window.sessionStorage.setItem('topup-id', String(options.savedTopupId));
   const style = window.document.createElement('style');
   style.textContent = css;
   window.document.head.append(style);
@@ -27,8 +29,16 @@ function setup(options = {}) {
   window.setInterval = callback => { timer = callback; return 1; };
   const state = {
     failLedger: false,
-    topupStatus: 'pending',
-    stripeStatus: 'succeeded',
+    topupStatus: options.topupStatus || 'pending',
+    stripeStatus: options.stripeStatus || 'succeeded',
+    walletBalance: options.walletBalance || '2000',
+    topupAmount: options.topupAmount || 1000,
+    createCalls: 0,
+    createRequests: [],
+    failTopupRead: false,
+    elementDestroyed: false,
+    deferNextWallet: null,
+    walletWaiting: false,
     orders: options.many ? Array.from({ length: 7 }, (_, i) => ({ id: i + 1, title: `Заказ ${i + 1}`, amount: '8000', currency: 'usd',
       status: 'pending', created_at: '2026-12-29T00:00:00Z' })) : [{ id: 1, title: 'Заказ', amount: '8000', currency: 'usd',
       status: 'pending', created_at: '2026-12-29T00:00:00Z' }],
@@ -49,11 +59,25 @@ function setup(options = {}) {
     return { ok: status < 400, status, headers: { get: name => headers[name] ?? null }, json: async () => data };
   }
   window.fetch = async (url, options = {}) => {
-    if (url === '/api/wallet') return response({ balance_exact: '2000', currency: 'usd' });
+    if (url === '/api/wallet') {
+      if (state.deferNextWallet) {
+        const pendingWallet = state.deferNextWallet;
+        state.deferNextWallet = null;
+        state.walletWaiting = true;
+        await pendingWallet;
+      }
+      return response({ balance_exact: state.walletBalance, currency: 'usd' });
+    }
     if (url === '/api/orders/1/pay' && options.method === 'POST') return response(
       { detail: 'Недостаточно средств на балансе' }, 409, { 'X-Missing-Amount': '6000', 'X-Missing-Currency': 'usd' });
-    if (url === '/api/topups' && options.method === 'POST') return response({ id: 42, stripe_status: 'succeeded' });
-    if (url === '/api/topups/42') return response({ id: 42, stripe_status: state.stripeStatus, status: state.topupStatus });
+    if (url === '/api/topups' && options.method === 'POST') {
+      state.createCalls++;
+      state.createRequests.push(JSON.parse(options.body));
+      return response({ id: 42, stripe_status: state.stripeStatus, publishable_key: 'test', client_secret: 'test' });
+    }
+    if (url === '/api/topups/42') return state.failTopupRead
+      ? response({ detail: 'Ошибка получения статуса' }, 503)
+      : response({ id: 42, stripe_status: state.stripeStatus, status: state.topupStatus, amount: state.topupAmount, currency: 'usd' });
     const parsed = new URL(url, 'http://localhost:8000/');
     if (['/api/orders', '/api/topups', '/api/ledger'].includes(parsed.pathname)) {
       if (parsed.pathname === '/api/ledger' && state.failLedger) return response({ detail: 'Ошибка базы' }, 503);
@@ -78,6 +102,15 @@ function setup(options = {}) {
     }
     throw new Error(`Неожиданный запрос: ${url}`);
   };
+  window.Stripe = () => ({
+    elements: () => ({ create: () => ({ mount() {}, destroy() { state.elementDestroyed = true; } }) }),
+    confirmPayment: async () => {
+      state.stripeStatus = 'succeeded';
+      state.topupStatus = 'succeeded';
+      state.walletBalance = String(2000 + state.topupAmount);
+      return {};
+    },
+  });
   window.eval(script);
   return { dom, window, state, tick: () => timer() };
 }
@@ -152,6 +185,125 @@ test('кнопка обновления статуса скрывается по
   tick();
   await waitFor(() => window.document.querySelector('#refresh').hidden);
   assert.match(window.document.querySelector('#message').textContent, /зачислено/);
+});
+
+test('форма Stripe показывает сумму, после зачисления показывает результат и открывает новую форму только по кнопке', async t => {
+  const { dom, window, state } = setup({ stripeStatus: 'requires_payment_method', topupAmount: 1234 });
+  t.after(() => dom.window.close());
+  const doc = window.document;
+  doc.querySelector('#amount').value = '12.34';
+  doc.querySelector('#amount-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => !doc.querySelector('#payment-form').hidden);
+  assert.equal(doc.querySelector('#payment-amount').textContent, 'Сумма пополнения: $12.34.');
+  assert.match(doc.querySelector('#pay').textContent, /\$12\.34/);
+  assert.equal(doc.querySelector('#amount-form').hidden, true);
+  doc.querySelector('#payment-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => doc.querySelector('#message').textContent.includes('зачислено'));
+  assert.equal(doc.querySelector('#message').textContent, 'Пополнение $12.34 зачислено на баланс.');
+  assert.equal(window.getComputedStyle(doc.querySelector('#message')).color, 'rgb(25, 135, 84)');
+  assert.equal(doc.querySelector('#balance').textContent, '$32.34');
+  assert.equal(doc.querySelector('#payment-form').hidden, true);
+  assert.equal(doc.querySelector('#amount-form').hidden, true);
+  assert.equal(doc.querySelector('#new-payment').hidden, false);
+  doc.querySelector('#new-payment').click();
+  assert.equal(doc.querySelector('#amount-form').hidden, false);
+  assert.equal(doc.querySelector('#amount').value, '');
+  assert.equal(doc.querySelector('#amount').readOnly, false);
+  assert.equal(window.sessionStorage.getItem('topup-request'), null);
+  assert.equal(window.sessionStorage.getItem('topup-id'), null);
+  assert.equal(state.elementDestroyed, true);
+});
+
+test('после обновления страницы зачисленное пополнение показывается без формы и нового запроса', async t => {
+  const savedRequest = { request_id: 'saved-request', amount: 1234 };
+  const { dom, window, state } = setup({ savedRequest, savedTopupId: 42, topupAmount: 1234, walletBalance: '3234',
+    topupStatus: 'succeeded', stripeStatus: 'succeeded' });
+  t.after(() => dom.window.close());
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+  await waitFor(() => window.document.querySelector('#message').textContent.includes('зачислено'));
+  assert.equal(window.document.querySelector('#message').textContent, 'Пополнение $12.34 зачислено на баланс.');
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+  assert.equal(window.document.querySelector('#payment-form').hidden, true);
+  assert.equal(window.document.querySelector('#new-payment').hidden, false);
+  assert.equal(window.document.querySelector('#refresh').hidden, true);
+  assert.equal(window.document.querySelector('#balance').textContent, '$32.34');
+  assert.equal(state.createCalls, 0);
+});
+
+test('старый сохранённый запрос восстанавливает статус с прежним идентификатором', async t => {
+  const savedRequest = { request_id: 'old-request', amount: 1000 };
+  const { dom, window, state } = setup({ savedRequest, topupStatus: 'succeeded', stripeStatus: 'succeeded' });
+  t.after(() => dom.window.close());
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+  await waitFor(() => window.document.querySelector('#message').textContent.includes('зачислено'));
+  assert.equal(state.createCalls, 1);
+  assert.deepEqual(state.createRequests[0], savedRequest);
+  assert.equal(window.sessionStorage.getItem('topup-id'), '42');
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+});
+
+test('после обновления неоплаченный платёж можно продолжить с прежней суммой', async t => {
+  const savedRequest = { request_id: 'saved-request', amount: 1234 };
+  const { dom, window, state } = setup({ savedRequest, savedTopupId: 42, topupAmount: 1234,
+    topupStatus: 'pending', stripeStatus: 'requires_payment_method' });
+  t.after(() => dom.window.close());
+  await waitFor(() => !window.document.querySelector('#amount-form').hidden);
+  assert.equal(window.document.querySelector('#amount').value, '12.34');
+  assert.equal(window.document.querySelector('#amount').readOnly, true);
+  assert.equal(state.createCalls, 0);
+  window.document.querySelector('#amount-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => !window.document.querySelector('#payment-form').hidden);
+  assert.match(window.document.querySelector('#payment-amount').textContent, /\$12\.34/);
+  assert.equal(state.createCalls, 1);
+});
+
+test('после обновления отменённый платёж показывает результат и позволяет начать заново', async t => {
+  const savedRequest = { request_id: 'saved-request', amount: 1000 };
+  const { dom, window } = setup({ savedRequest, savedTopupId: 42, topupStatus: 'cancelled', stripeStatus: 'canceled' });
+  t.after(() => dom.window.close());
+  await waitFor(() => window.document.querySelector('#message').textContent.includes('отменён'));
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+  assert.equal(window.document.querySelector('#payment-form').hidden, true);
+  assert.equal(window.document.querySelector('#refresh').hidden, true);
+  assert.equal(window.document.querySelector('#new-payment').hidden, false);
+  window.document.querySelector('#new-payment').click();
+  assert.equal(window.document.querySelector('#amount-form').hidden, false);
+});
+
+test('запаздывающий ответ не заменяет подтверждённый статус старым', async t => {
+  const { dom, window, state, tick } = setup({ topupStatus: 'succeeded', stripeStatus: 'succeeded' });
+  t.after(() => dom.window.close());
+  await waitFor(() => window.document.querySelector('#balance').textContent === '$20.00');
+  let release;
+  state.deferNextWallet = new Promise(resolve => { release = resolve; });
+  window.document.querySelector('#amount').value = '10.00';
+  window.document.querySelector('#amount-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => state.walletWaiting);
+  state.topupStatus = 'pending';
+  state.stripeStatus = 'processing';
+  tick();
+  release();
+  await waitFor(() => window.document.querySelector('#message').textContent.includes('зачислено'));
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+  assert.equal(window.document.querySelector('#refresh').hidden, true);
+});
+
+test('после обновления ожидающий платёж показывает ожидание, а ошибка статуса позволяет повторить проверку', async t => {
+  const savedRequest = { request_id: 'saved-request', amount: 1000 };
+  const { dom, window, state, tick } = setup({ savedRequest, savedTopupId: 42, stripeStatus: 'succeeded' });
+  t.after(() => dom.window.close());
+  await waitFor(() => window.document.querySelector('#message').textContent.includes('Ожидается зачисление'));
+  assert.equal(window.document.querySelector('#amount-form').hidden, true);
+  assert.equal(window.document.querySelector('#message').classList.contains('feedback-success'), false);
+  state.failTopupRead = true;
+  tick();
+  await waitFor(() => window.document.querySelector('#message').textContent === 'Ошибка получения статуса');
+  assert.equal(window.document.querySelector('#refresh').hidden, false);
+  state.failTopupRead = false;
+  state.topupStatus = 'succeeded';
+  window.document.querySelector('#refresh').click();
+  await waitFor(() => window.document.querySelector('#message').textContent.includes('зачислено'));
+  assert.equal(window.document.querySelector('#refresh').hidden, true);
 });
 
 test('таблицы и сверки показывают пять записей и раскрывают остальные по запросу', async t => {
